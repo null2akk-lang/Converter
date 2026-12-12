@@ -60,7 +60,7 @@ footer{color:var(--mute);font-size:13px;margin-top:48px}
 <script src="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.11.6/dist/ffmpeg.min.js"></script>
 <script>
 const $=id=>document.getElementById(id);
-const formats={video:['mp4','webm','gif','mp3','wav'],audio:['mp3','wav','ogg','m4a'],image:['png','jpg','webp']};
+const formats={video:['mp4','mov','mkv','webm','avi','flv','gif','mp3','wav','m4a'],audio:['mp3','wav','ogg','m4a','aac','flac','aiff'],image:['png','jpg','webp','gif','bmp','tiff','ico']};
 const args={
   mp4:['-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-vf','scale=trunc(iw/2)*2:trunc(ih/2)*2','-c:a','aac'],
   webm:['-c:v','libvpx','-b:v','1M','-deadline','realtime','-cpu-used','8','-c:a','libvorbis'],
@@ -68,8 +68,17 @@ const args={
   mp3:['-vn','-c:a','libmp3lame','-b:a','192k'],
   wav:['-vn'],
   ogg:['-vn','-c:a','libvorbis'],
-  m4a:['-vn','-c:a','aac','-b:a','192k']
+  m4a:['-vn','-c:a','aac','-b:a','192k'],
+  aac:['-vn','-c:a','aac','-b:a','192k'],
+  flac:['-vn'],
+  aiff:['-vn'],
+  avi:['-c:v','mpeg4','-q:v','5','-c:a','libmp3lame'],
+  bmp:[],tiff:[],
+  ico:['-vf','scale=256:256:force_original_aspect_ratio=decrease']
 };
+args.mov=args.mkv=args.mp4;
+args.flv=[...args.mp4,'-ar','44100'];
+let log='';
 let cat,file,ff,url,busy=false;
 const tabs=[...document.querySelectorAll('nav button')];
 
@@ -102,6 +111,10 @@ function pick(f){
 }
 
 async function image(f,out){
+  if(['gif','bmp','tiff','ico'].includes(out)){
+    const png=await image(f,'png');
+    return media(new File([png],'image.png'),out);
+  }
   const img=await createImageBitmap(f);
   const c=document.createElement('canvas');
   c.width=img.width;c.height=img.height;
@@ -114,22 +127,49 @@ async function image(f,out){
   return blob;
 }
 
-async function media(f,out){
+async function load(){
   if(!ff){
     $('status').textContent='Загружаю движок (около 25 МБ)…';
     const engine=FFmpeg.createFFmpeg({
       mainName:'main',
+      logger:({message})=>{log+=message+'\n'},
       corePath:'https://cdn.jsdelivr.net/npm/@ffmpeg/core-st@0.11.1/dist/ffmpeg-core.js',
       progress:({ratio})=>{if(ratio>=0&&ratio<=1)$('bar').value=ratio}
     });
     await engine.load();
     ff=engine;
   }
+}
+
+async function media(f,out){
+  if(!ff)await load();
   $('status').textContent='Конвертирую, не закрывайте страницу…';
   const input='in.'+f.name.split('.').pop(),output='out.'+out;
   try{
     ff.FS('writeFile',input,await FFmpeg.fetchFile(f));
-    await ff.run('-i',input,...args[out],output);
+    log='';
+    if(['mp4','mov','mkv'].includes(out)&&/\.(mp4|m4v|mov|mkv|ts)$/i.test(f.name)){
+      try{
+        await ff.run('-i',input,'-map','0:v:0','-map','0:a:0?','-c','copy',output);
+        const src=log.split('Output #0')[0];
+        const audio=src.match(/Audio: \w+/);
+        if(/Video: h264/.test(src)&&(!audio||/aac|mp3/.test(audio[0]))){
+          const copy=ff.FS('readFile',output);
+          if(copy.length){
+            ff.FS('unlink',input);ff.FS('unlink',output);
+            return new Blob([copy.buffer]);
+          }
+        }
+        ff.FS('unlink',output);
+      }catch(e){
+        console.warn(e);
+        try{ff.exit()}catch{}
+        ff=null;
+        await load();
+        ff.FS('writeFile',input,await FFmpeg.fetchFile(f));
+      }
+    }
+    await ff.run('-y','-i',input,...(out==='gif'&&f.name==='image.png'?[]:args[out]),output);
     const data=ff.FS('readFile',output);
     if(!data.length)throw new Error('empty');
     ff.FS('unlink',input);ff.FS('unlink',output);
